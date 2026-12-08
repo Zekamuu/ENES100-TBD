@@ -128,6 +128,32 @@ void forward(int power);
 void backward(int power);
 void drive(int power, bool reverse);
 void reset();
+void strafeBy(float deltaY);
+void strafeLeft(int power);
+void strafeRight(int power);
+double readDistanceSensor();
+
+
+// ===================== OBSTACLE AVOIDANCE SETTINGS ====================
+
+// Stop and strafe around anything closer than this (meters).
+const double OBSTACLE_DIST_M = 0.3;
+
+// How far to strafe sideways to get around an obstacle (meters of Y).
+const float STRAFE_DISTANCE_M = 0.5;
+
+// Motor power while strafing. Mecanum wheels usually need more power to
+// strafe than to drive straight; raise this if the robot stalls sideways.
+const int STRAFE_POWER = 80;
+
+// While facing +X (orient(0)), does strafeLeft() move the robot toward +Y?
+// It should if the wheels are wired as the function names suggest. If the
+// robot strafes the wrong way, change this to false.
+const bool STRAFE_LEFT_IS_PLUS_Y = true;
+
+// Ultrasonic echo timeout (µs). ~30 ms covers about 5 m; anything longer
+// counts as "nothing in front" instead of stalling for the default 1 s.
+const unsigned long ULTRASONIC_TIMEOUT_US = 30000UL;
 
 void setup() {
     Enes100.begin("TBD", HYDROGEN, 74, 1120);
@@ -189,6 +215,38 @@ void loop() {
         delay(100);
 
         
+        moveBy(-0.9, false, true);
+
+        delay(100);
+        orient(0);
+
+        // Drive toward the goal (+X). When an obstacle is closer than
+        // OBSTACLE_DIST_M, strafe sideways around it while still facing +X.
+        while (Enes100.getX() < 2.75) {
+            double loop_distance = readDistanceSensor();   // meters, -1 = no echo
+
+            if (loop_distance != -1 && loop_distance < OBSTACLE_DIST_M) {
+                reset();
+                delay(200);
+
+                double currY = Enes100.getY();
+                if (currY < 1.2) {
+                    strafeBy(STRAFE_DISTANCE_M);    // avoid by going up (+Y)
+                } else {
+                    strafeBy(-STRAFE_DISTANCE_M);   // avoid by going down (-Y)
+                }
+                delay(200);
+
+                // Strafing can twist the robot slightly; straighten back out.
+                orient(0);
+                delay(200);
+            } else {
+                forward(80);
+            }
+        }
+        reset();   // stop at the end of the course
+  //Enes100.println(Tank.readDistanceSensor(1));
+  
 
 
     }
@@ -331,6 +389,31 @@ void moveBy(float deltaPos, bool facingGoal, bool reverse) {
    }
 
    // Stop motors once target is reached
+   reset();
+}
+
+// Strafes sideways (without turning) until the Y coordinate has changed by
+// deltaY. Positive deltaY = toward +Y, negative = toward -Y.
+// Assumes the robot is facing +X; see STRAFE_LEFT_IS_PLUS_Y.
+void strafeBy(float deltaY) {
+   // Clear any leftover motor signals (e.g. from forward()) first, so no
+   // motor gets forward and reverse signals at the same time.
+   reset();
+
+   bool goPlusY = (deltaY > 0);
+   float targetY = Enes100.getY() + deltaY;
+   float currY = Enes100.getY();
+
+   while (Enes100.isVisible() &&
+          (goPlusY ? currY < targetY : currY > targetY)) {
+       if (goPlusY == STRAFE_LEFT_IS_PLUS_Y) {
+           strafeLeft(STRAFE_POWER);
+       } else {
+           strafeRight(STRAFE_POWER);
+       }
+       currY = Enes100.getY();
+   }
+
    reset();
 }
 
@@ -510,6 +593,8 @@ int readColorSensor() {
 // =====================================================================
 
 
+// Returns the distance to the nearest object in METERS, or -1 if no echo
+// came back (nothing within range).
 double readDistanceSensor() {
   // Clears the trigPin
   digitalWrite(PIN_ULTRASONIC_TRIG, LOW);
@@ -519,13 +604,20 @@ double readDistanceSensor() {
   delayMicroseconds(10);
   digitalWrite(PIN_ULTRASONIC_TRIG, LOW);
   // Reads the echoPin, returns the sound wave travel time in microseconds
-  us_duration = pulseIn(PIN_ULTRASONIC_ECHO, HIGH);
-  // Calculating the distance
-  distance = us_duration * 0.034 / 2;
-  // Prints the distance on the Serial Monitor
+  us_duration = pulseIn(PIN_ULTRASONIC_ECHO, HIGH, ULTRASONIC_TIMEOUT_US);
+
+  // pulseIn() returns 0 on timeout: no echo, so nothing in front.
+  if (us_duration == 0) {
+    Serial.println("Distance: no echo");
+    return -1;
+  }
+
+  // Sound travels 0.034 cm/µs; halve for the round trip, then cm -> m.
+  double meters = us_duration * 0.034 / 2.0 / 100.0;
   Serial.print("Distance: ");
-  Serial.println(distance);
-  return distance;
+  Serial.print(meters, 2);
+  Serial.println(" m");
+  return meters;
 }
 
 // ============================= VOLTMETER =============================
