@@ -155,6 +155,24 @@ const bool STRAFE_LEFT_IS_PLUS_Y = true;
 // counts as "nothing in front" instead of stalling for the default 1 s.
 const unsigned long ULTRASONIC_TIMEOUT_US = 30000UL;
 
+
+// ========================== LOG CROSSING SETTINGS =====================
+
+// Y position of the log (meters). The robot strafes here before crossing.
+const float LOG_Y = 0.5;
+
+// Drive over the log until X reaches this (meters).
+const float LOG_END_X = 3.6;
+
+// Motor power for climbing the log: 90% of full PWM (255).
+const int LOG_POWER = (int)(0.9 * 255);   // = 229
+
+// Safety limit: stop climbing after this long even if X never reaches
+// LOG_END_X (e.g. robot is stuck or the vision marker can't be seen).
+const unsigned long LOG_TIMEOUT_MS = 8000;
+
+void strafeToY(float targetY);
+
 void setup() {
     Enes100.begin("TBD", HYDROGEN, 74, 1120);
 
@@ -222,7 +240,7 @@ void loop() {
 
         // Drive toward the goal (+X). When an obstacle is closer than
         // OBSTACLE_DIST_M, strafe sideways around it while still facing +X.
-        while (Enes100.getX() < 2.75) {
+        while (Enes100.getX() < 3.0) {
             double loop_distance = readDistanceSensor();   // meters, -1 = no echo
 
             if (loop_distance != -1 && loop_distance < OBSTACLE_DIST_M) {
@@ -243,6 +261,26 @@ void loop() {
             } else {
                 forward(80);
             }
+
+            delay(100);
+        }
+        reset();   // reached x = 3.0: stop before lining up with the log
+        delay(200);
+
+        // Line up with the log: strafe sideways to y = LOG_Y, facing +X.
+        orient(0);
+        strafeToY(LOG_Y);
+        delay(200);
+        orient(0);   // straighten out after strafing
+        delay(200);
+
+        // Cross the log at 90% power until x = LOG_END_X.
+        // LOG_TIMEOUT_MS stops the motors if the robot gets stuck or the
+        // marker can't be seen while climbing.
+        unsigned long logStart = millis();
+        while (Enes100.getX() < LOG_END_X &&
+               millis() - logStart < LOG_TIMEOUT_MS) {
+            forward(LOG_POWER);
         }
         reset();   // stop at the end of the course
   //Enes100.println(Tank.readDistanceSensor(1));
@@ -415,6 +453,12 @@ void strafeBy(float deltaY) {
    }
 
    reset();
+}
+
+// Strafes (without turning) until the robot is at Y = targetY.
+// Assumes the robot is facing +X.
+void strafeToY(float targetY) {
+   strafeBy(targetY - Enes100.getY());
 }
 
 // Drives straight forward, or backward if reverse is true.
