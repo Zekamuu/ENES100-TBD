@@ -1,6 +1,7 @@
 #include "Arduino.h"
 #include "Enes100.h"
 #include "Tank.h"
+#include <Servo.h>
 #define PIN_COLOR_SENSOR_LED 3
 #define PIN_COLOR_SENSOR_OUT 2
 #define PIN_COLOR_SENSOR_S2  A3
@@ -118,6 +119,15 @@ const float MAX_ROUNDING_ERROR = 0.35;
 float readVoltageSample();
 int takeVoltageVote(float &roundingError);
 int readVoltmeter();
+
+// Function prototypes for driving.
+// The default value (reverse = false) must be given here, in the prototype,
+// and NOT repeated on the function definition below.
+void moveBy(float deltaPos, bool facingGoal, bool reverse = false);
+void forward(int power);
+void backward(int power);
+void drive(int power, bool reverse);
+void reset();
 
 void setup() {
     Enes100.begin("TBD", HYDROGEN, 74, 1120);
@@ -270,26 +280,35 @@ void moveAhead(float toPos, bool facingGoal) {
 }
 
 
-void moveBy(float deltaPos, bool facingGoal) {
+// Drives until the X (facingGoal = true) or Y (facingGoal = false) coordinate
+// has changed by deltaPos.
+//   reverse = false (default): drives forward, like before.
+//   reverse = true: drives BACKWARD, e.g. to back away from the mission site
+//                   without turning around.
+// deltaPos is always the change in the COORDINATE, not "forward/backward".
+// Example: robot faces +Y and wants to back up 0.3 m -> Y goes DOWN, so:
+//   moveBy(-0.3, false, true);
+void moveBy(float deltaPos, bool facingGoal, bool reverse) {
    float startPos;
    float targetPos;
    float currPos;
-   float error;
 
+   // Clear any leftover motor signals before choosing a direction.
+   reset();
 
    if (facingGoal) {
        startPos = Enes100.getX();
        targetPos = startPos + deltaPos;
        currPos = startPos;
-       
+
        if (deltaPos > 0) {
            while (Enes100.isVisible() && currPos < targetPos) {
-               forward(50);
+               drive(50, reverse);
                currPos = Enes100.getX();
            }
        } else {
            while (Enes100.isVisible() && currPos > targetPos) {
-               forward(50);
+               drive(50, reverse);
                currPos = Enes100.getX();
            }
        }
@@ -297,22 +316,31 @@ void moveBy(float deltaPos, bool facingGoal) {
        startPos = Enes100.getY();
        targetPos = startPos + deltaPos;
        currPos = startPos;
-      
+
        if (deltaPos > 0) {
            while (Enes100.isVisible() && currPos < targetPos) {
-               forward(60);
+               drive(60, reverse);
                currPos = Enes100.getY();
            }
        } else {
            while (Enes100.isVisible() && currPos > targetPos) {
-               forward(60);
+               drive(60, reverse);
                currPos = Enes100.getY();
            }
        }
    }
-  
+
    // Stop motors once target is reached
    reset();
+}
+
+// Drives straight forward, or backward if reverse is true.
+void drive(int power, bool reverse) {
+  if (reverse) {
+    backward(power);
+  } else {
+    forward(power);
+  }
 }
 
 
@@ -321,6 +349,19 @@ void forward(int power) {
   analogWrite(PIN_MOTOR_2_FORWARD, power);
   analogWrite(PIN_MOTOR_3_FORWARD, power);
   analogWrite(PIN_MOTOR_4_FORWARD, power);
+}
+
+// Drives all four wheels in reverse. The forward pins are set to 0 first so
+// a motor is never driven both ways at once.
+void backward(int power) {
+  analogWrite(PIN_MOTOR_1_FORWARD, 0);
+  analogWrite(PIN_MOTOR_2_FORWARD, 0);
+  analogWrite(PIN_MOTOR_3_FORWARD, 0);
+  analogWrite(PIN_MOTOR_4_FORWARD, 0);
+  analogWrite(PIN_MOTOR_1_REVERSE, power);
+  analogWrite(PIN_MOTOR_2_REVERSE, power);
+  analogWrite(PIN_MOTOR_3_REVERSE, power);
+  analogWrite(PIN_MOTOR_4_REVERSE, power);
 }
 
 void strafeRight(int power) {
