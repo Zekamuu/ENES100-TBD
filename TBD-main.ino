@@ -20,6 +20,13 @@
 
 #define PIN_VOLTMETER A5
 
+const int PIN_SERVO1 = A0;
+const int PIN_SERVO2 = A1;
+
+Servo SERVO1;
+Servo SERVO2;
+
+
 bool complete = false;
 int colorData = 0;
 long us_duration;
@@ -137,7 +144,9 @@ void setup() {
    // randomSeed(analogRead(A0));
    // int randomAngle = random(0, 360);
    // Tank.setAngle(randomAngle);
-  
+    SERVO1.attach(PIN_SERVO1);
+    SERVO2.attach(PIN_SERVO2);
+
    
    // Tank.setLeftMotorPWM(255);
    // Tank.setRightMotorPWM(255);
@@ -159,8 +168,18 @@ void loop() {
             orient(3*PI/2);
             moveBy(-0.9, false);
         } 
+
+        moveServos();
+        delay(100);
         int color = readColorSensor();
         Enes100.mission(LED_COLOR, color);
+        delay(100);
+        int voltage = readVoltmeter();
+        Enes100.mission(VOLTAGE_OUTPUT, voltage);
+        delay(100);
+
+        
+
 
     }
     complete = true;
@@ -552,6 +571,42 @@ int readVoltmeter() {
   Serial.println(" samples)");
 
   return best + VOLT_MIN;
+}
+
+void moveServos() {
+
+  // Starting position: servo 1 at 170, servo 2 stopped.
+  SERVO1.write(170);
+  SERVO2.writeMicroseconds(1500);
+  delay(2000);
+
+
+  // Move both.
+  SERVO1.write(10);
+  SERVO2.writeMicroseconds(1600);
+  delay(1500);
+
+
+  // Stop servo 2 and pause.
+  SERVO2.writeMicroseconds(1500);
+  delay(2000);
+
+
+  // Return both.
+  SERVO1.write(170);
+  SERVO2.writeMicroseconds(1400);
+  delay(1500);
+
+
+  // Stop servo 2 and allow servo 1 to finish.
+  SERVO2.writeMicroseconds(1500);
+  delay(2000);
+
+
+  // Stop sending control signals to both servos.
+  SERVO1.detach();
+  SERVO2.detach();
+
 }
 
 // =====================================================================
