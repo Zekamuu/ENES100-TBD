@@ -123,7 +123,12 @@ int readVoltmeter();
 // Function prototypes for driving.
 // The default value (reverse = false) must be given here, in the prototype,
 // and NOT repeated on the function definition below.
-void moveBy(float deltaPos, bool facingGoal, bool reverse = false);
+void moveTo(float targetPos, bool facingGoal, bool reverse = false);
+
+// moveTo() settings
+const unsigned long MOVE_TIMEOUT_MS = 10000;  // safety limit per move
+const int MOVE_CORRECTION_POWER = 45;         // slow power: last stretch + overshoot fix
+const float MOVE_SLOWDOWN_M = 0.10;           // slow down this close to the target
 void forward(int power);
 void backward(int power);
 void drive(int power, bool reverse);
@@ -165,7 +170,7 @@ const float LOG_Y = 0.5;
 const float LOG_END_X = 3.6;
 
 // Motor power for climbing the log: 90% of full PWM (255).
-const int LOG_POWER = 255;
+const int LOG_POWER = (int)(0.9 * 255);   // = 229
 
 // Safety limit: stop climbing after this long even if X never reaches
 // LOG_END_X (e.g. robot is stuck or the vision marker can't be seen).
@@ -177,7 +182,7 @@ void strafeToY(float targetY);
 // ====================== MISSION SITE APPROACH SETTINGS =================
 
 // Total Y distance from the start to the mission site (meters). This is the
-// 0.9 the old code used in moveBy(0.9, false).
+// 0.9 the original code drove with moveBy(0.9, false).
 const float SITE_TRAVEL_M = 0.9;
 
 // Stop this far before the site to correct heading and X position.
@@ -272,7 +277,8 @@ void loop() {
 
         // 1. Drive most of the way, stopping short of the site.
         orient(heading);
-        moveBy(dir * (SITE_TRAVEL_M - STOP_SHORT_M), false);
+        float stopY = startY + dir * (SITE_TRAVEL_M - STOP_SHORT_M);
+        moveTo(stopY, false);
         delay(200);
 
         // 2-4. Fix heading, line up in X by strafing, re-check heading.
@@ -307,9 +313,8 @@ void loop() {
         Enes100.mission(VOLTAGE_OUTPUT, voltage);
         delay(100);
 
-        // Back straight up to the starting Y. (The old moveBy(-0.9, ...)
-        // only worked when the site was above the start.)
-        moveBy(startY - averageVision(false), false, true);
+        // Back straight up to the starting Y.
+        moveTo(startY, false, true);
 
         delay(100);
         orient(0);
@@ -453,58 +458,62 @@ void moveAhead(float toPos, bool facingGoal) {
 }
 
 
-// Drives until the X (facingGoal = true) or Y (facingGoal = false) coordinate
-// has changed by deltaPos.
-//   reverse = false (default): drives forward, like before.
+// Drives straight until the X (facingGoal = true) or Y (facingGoal = false)
+// coordinate reaches targetPos (an ABSOLUTE position on the field).
+// Because the target is a fixed position, small errors from earlier moves
+// don't add up the way they do with "move by" distances.
+//   reverse = false (default): drives forward.
 //   reverse = true: drives BACKWARD, e.g. to back away from the mission site
 //                   without turning around.
-// deltaPos is always the change in the COORDINATE, not "forward/backward".
-// Example: robot faces +Y and wants to back up 0.3 m -> Y goes DOWN, so:
-//   moveBy(-0.3, false, true);
-void moveBy(float deltaPos, bool facingGoal, bool reverse) {
-   float startPos;
-   float targetPos;
-   float currPos;
+// The robot must already be facing along the axis it is moving on
+// (call orient() first).
+// Example: facing +Y at y = 1.4, back up to y = 0.5:
+//   moveTo(0.5, false, true);
+// It slows to MOVE_CORRECTION_POWER for the last MOVE_SLOWDOWN_M. If it still
+// overshoots by more than POS_DEADBAND_M, it makes one slow pass back.
+void moveTo(float targetPos, bool facingGoal, bool reverse) {
+   int power = facingGoal ? 50 : 60;   // same powers moveBy() used
 
    // Clear any leftover motor signals before choosing a direction.
    reset();
 
-   if (facingGoal) {
-       startPos = Enes100.getX();
-       targetPos = startPos + deltaPos;
-       currPos = startPos;
+   float currPos = facingGoal ? Enes100.getX() : Enes100.getY();
+   bool increasing = (targetPos > currPos);
 
-       if (deltaPos > 0) {
-           while (Enes100.isVisible() && currPos < targetPos) {
-               drive(50, reverse);
-               currPos = Enes100.getX();
-           }
-       } else {
-           while (Enes100.isVisible() && currPos > targetPos) {
-               drive(50, reverse);
-               currPos = Enes100.getX();
-           }
-       }
-   } else {
-       startPos = Enes100.getY();
-       targetPos = startPos + deltaPos;
-       currPos = startPos;
-
-       if (deltaPos > 0) {
-           while (Enes100.isVisible() && currPos < targetPos) {
-               drive(60, reverse);
-               currPos = Enes100.getY();
-           }
-       } else {
-           while (Enes100.isVisible() && currPos > targetPos) {
-               drive(60, reverse);
-               currPos = Enes100.getY();
-           }
-       }
+   unsigned long start = millis();
+   while (Enes100.isVisible() &&
+          (increasing ? currPos < targetPos : currPos > targetPos) &&
+          millis() - start < MOVE_TIMEOUT_MS) {
+       // Slow down for the last stretch so the robot coasts less past
+       // the target when the motors stop.
+       bool nearTarget = fabs(targetPos - currPos) < MOVE_SLOWDOWN_M;
+       drive(nearTarget ? MOVE_CORRECTION_POWER : power, reverse);
+       currPos = facingGoal ? Enes100.getX() : Enes100.getY();
    }
-
-   // Stop motors once target is reached
    reset();
+   delay(150);   // let the robot settle before checking for overshoot
+
+   // Overshoot correction: one slow pass in the opposite direction.
+   currPos = averageVision(facingGoal);
+   bool overshot = increasing ? (currPos > targetPos) : (currPos < targetPos);
+   if (overshot && fabs(currPos - targetPos) > POS_DEADBAND_M) {
+       Serial.print("moveTo overshoot: ");
+       Serial.print(fabs(currPos - targetPos), 3);
+       Serial.println(" m, correcting");
+
+       // Stop as soon as the robot is back inside half the deadband, rather
+       // than driving all the way to the target and overshooting again.
+       float stopAt = increasing ? targetPos + POS_DEADBAND_M / 2
+                                 : targetPos - POS_DEADBAND_M / 2;
+       start = millis();
+       while (Enes100.isVisible() &&
+              (increasing ? currPos > stopAt : currPos < stopAt) &&
+              millis() - start < MOVE_TIMEOUT_MS) {
+           drive(MOVE_CORRECTION_POWER, !reverse);
+           currPos = facingGoal ? Enes100.getX() : Enes100.getY();
+       }
+       reset();
+   }
 }
 
 // Strafes sideways (without turning) until the Y coordinate has changed by
