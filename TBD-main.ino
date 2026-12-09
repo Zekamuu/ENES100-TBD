@@ -173,6 +173,53 @@ const unsigned long LOG_TIMEOUT_MS = 8000;
 
 void strafeToY(float targetY);
 
+
+// ====================== MISSION SITE APPROACH SETTINGS =================
+
+// Total Y distance from the start to the mission site (meters). This is the
+// 0.9 the old code used in moveBy(0.9, false).
+const float SITE_TRAVEL_M = 0.9;
+
+// Stop this far before the site to correct heading and X position.
+const float STOP_SHORT_M = 0.18;
+
+// X position the robot should line up with at the site (meters).
+// -1 = use the robot's starting X (what the old code did by driving
+// straight in Y). Set a real value if the site isn't straight ahead.
+const float MISSION_SITE_X = -1;
+
+// Skip the sideways correction if the robot is already this close in X (m).
+const float POS_DEADBAND_M = 0.02;
+
+// Strafe-correct at most this many times (a second pass fixes overshoot).
+const int MAX_CORRECTION_PASSES = 2;
+
+// Vision readings averaged for each position check.
+const int VISION_AVG_READINGS = 5;
+
+// Final approach: stop when the ultrasonic sensor reads this distance (m).
+// HC-SR04 sensors are unreliable under ~0.03 m.
+const double SITE_STANDOFF_M = 0.05;
+
+// Final approach power (slow) and safety limits.
+const int APPROACH_POWER = 50;
+const float APPROACH_MAX_OVERSHOOT_M = 0.08;   // past the vision Y target
+const unsigned long APPROACH_TIMEOUT_MS = 4000;
+
+// Retry settings for the color sensor and voltmeter.
+const int MAX_READ_ATTEMPTS = 3;
+const int NUDGE_POWER = 50;
+const unsigned long NUDGE_MS = 120;     // short burst, roughly 1-2 cm
+
+// Safety limit for any single strafe (ms).
+const unsigned long STRAFE_TIMEOUT_MS = 4000;
+
+float averageVision(bool useX);
+void strafeAxisTo(bool useX, float target);
+void correctAtSite(float heading, float siteX);
+void approachSite(int dir, float targetY);
+void nudgeForward();
+
 void setup() {
     Enes100.begin("TBD", HYDROGEN, 74, 1120);
 
@@ -214,26 +261,55 @@ void setup() {
 void loop() {
 
     if(!complete) {
-        double currY = Enes100.getY();
-        if(currY < 1) {
-            orient(PI/2);
-            moveBy(0.9, false);
-        } else {
-            orient(3*PI/2);
-            moveBy(-0.9, false);
-        } 
+        // ------------------- GO TO THE MISSION SITE -------------------
+        float startX = averageVision(true);
+        float startY = averageVision(false);
 
+        // Site is above us (+Y) if we start in the bottom half, else below.
+        int dir = (startY < 1) ? 1 : -1;
+        float heading = (dir > 0) ? PI / 2 : -PI / 2;
+        float siteX = (MISSION_SITE_X < 0) ? startX : MISSION_SITE_X;
+
+        // 1. Drive most of the way, stopping short of the site.
+        orient(heading);
+        moveBy(dir * (SITE_TRAVEL_M - STOP_SHORT_M), false);
+        delay(200);
+
+        // 2-4. Fix heading, line up in X by strafing, re-check heading.
+        correctAtSite(heading, siteX);
+
+        // 5. Creep forward until the ultrasonic sensor reads the standoff
+        //    distance (falls back to the vision Y target if no echo).
+        approachSite(dir, startY + dir * SITE_TRAVEL_M);
+
+        // ------------------- READ THE MISSION -------------------------
         moveServos();
         delay(100);
+
+        // 6. Read, nudging closer and retrying if the reading fails.
         int color = readColorSensor();
+        for (int attempt = 1;
+             color == COLOR_UNKNOWN && attempt < MAX_READ_ATTEMPTS;
+             attempt++) {
+            nudgeForward();
+            color = readColorSensor();
+        }
         Enes100.mission(LED_COLOR, color);
         delay(100);
+
         int voltage = readVoltmeter();
+        for (int attempt = 1;
+             voltage == 0 && attempt < MAX_READ_ATTEMPTS;
+             attempt++) {
+            nudgeForward();
+            voltage = readVoltmeter();
+        }
         Enes100.mission(VOLTAGE_OUTPUT, voltage);
         delay(100);
 
-        
-        moveBy(-0.9, false, true);
+        // Back straight up to the starting Y. (The old moveBy(-0.9, ...)
+        // only worked when the site was above the start.)
+        moveBy(startY - averageVision(false), false, true);
 
         delay(100);
         orient(0);
@@ -303,9 +379,10 @@ void orient(float goalAngle) {
    // Calculate initial error
    float error = goalAngle - currentAngle;
   
-   // Normalize error to be between -PI and PI
-//    while (error > 3.14159) error -= 2 * 3.14159;
-//    while (error < -3.14159) error += 2 * 3.14159;
+   // Normalize error to be between -PI and PI, so the robot always turns the
+   // short way and targets like 3*PI/2 work (getTheta() reports -PI to PI).
+   while (error > PI) error -= 2 * PI;
+   while (error < -PI) error += 2 * PI;
 
 
    // Loop until the robot is within an acceptable tolerance (e.g., 0.05 radians)
@@ -335,9 +412,9 @@ void orient(float goalAngle) {
             error = goalAngle - currentAngle;
             
       
-       // Re-normalize error
-    //    while (error > 3.14159) error -= 2 * 3.14159;
-    //    while (error < -3.14159) error += 2 * 3.14159;
+            // Re-normalize error
+            while (error > PI) error -= 2 * PI;
+            while (error < -PI) error += 2 * PI;
         }
         Enes100.println("Goal angle: " + String(goalAngle) + ", current angle: " + String(currentAngle) + ", error " + String(error));
    }
@@ -454,6 +531,118 @@ void strafeBy(float deltaY) {
 
    reset();
 }
+
+// ======================= MISSION SITE APPROACH =======================
+
+// Averages VISION_AVG_READINGS vision readings of X (useX = true) or Y.
+// Readings taken while the marker isn't visible are skipped.
+float averageVision(bool useX) {
+   float sum = 0;
+   int count = 0;
+   for (int attempt = 0; attempt < VISION_AVG_READINGS * 3 &&
+                         count < VISION_AVG_READINGS; attempt++) {
+       if (Enes100.isVisible()) {
+           sum += useX ? Enes100.getX() : Enes100.getY();
+           count++;
+       }
+       delay(20);
+   }
+   if (count == 0) {
+       // Never saw the marker: fall back to a single reading.
+       return useX ? Enes100.getX() : Enes100.getY();
+   }
+   return sum / count;
+}
+
+// Strafes (without turning) until X (useX = true) or Y reaches target.
+// Works for any heading: it uses the current angle to work out whether
+// strafeLeft() or strafeRight() moves the robot the right way.
+void strafeAxisTo(bool useX, float target) {
+   reset();
+
+   // Direction strafeLeft() moves the robot: 90 degrees left of the heading.
+   float th = Enes100.getTheta();
+   float leftAlongAxis = useX ? -sin(th) : cos(th);
+   if (!STRAFE_LEFT_IS_PLUS_Y) leftAlongAxis = -leftAlongAxis;
+
+   float curr = useX ? Enes100.getX() : Enes100.getY();
+   bool increase = (target > curr);
+   bool useLeft = ((leftAlongAxis > 0) == increase);
+
+   unsigned long start = millis();
+   while (Enes100.isVisible() &&
+          (increase ? curr < target : curr > target) &&
+          millis() - start < STRAFE_TIMEOUT_MS) {
+       if (useLeft) {
+           strafeLeft(STRAFE_POWER);
+       } else {
+           strafeRight(STRAFE_POWER);
+       }
+       curr = useX ? Enes100.getX() : Enes100.getY();
+   }
+
+   reset();
+}
+
+// Steps 2-4 at the stopping point: fix the heading, strafe to line up with
+// the site in X, then re-check the heading (orient() returns immediately if
+// it is already within tolerance).
+void correctAtSite(float heading, float siteX) {
+   orient(heading);
+   delay(200);
+
+   for (int pass = 0; pass < MAX_CORRECTION_PASSES; pass++) {
+       float xError = siteX - averageVision(true);
+       Serial.print("Site X error: ");
+       Serial.print(xError, 3);
+       Serial.println(" m");
+       if (fabs(xError) <= POS_DEADBAND_M) break;   // close enough
+
+       strafeAxisTo(true, siteX);
+       delay(200);
+   }
+
+   orient(heading);
+   delay(200);
+}
+
+// Step 5: creep toward the site at low power. Stops when the ultrasonic
+// sensor reads SITE_STANDOFF_M. If the sensor gets no echo, it stops at the
+// vision target Y instead. Also stops if it goes APPROACH_MAX_OVERSHOOT_M
+// past the target or runs out of time.
+void approachSite(int dir, float targetY) {
+   reset();
+   float limitY = targetY + dir * APPROACH_MAX_OVERSHOOT_M;
+   unsigned long start = millis();
+
+   while (millis() - start < APPROACH_TIMEOUT_MS) {
+       double d = readDistanceSensor();       // meters, -1 = no echo
+       float y = Enes100.getY();
+
+       bool atStandoff  = (d != -1 && d <= SITE_STANDOFF_M);
+       bool pastTarget  = (dir > 0) ? (y >= targetY) : (y <= targetY);
+       bool pastLimit   = (dir > 0) ? (y >= limitY)  : (y <= limitY);
+
+       if (atStandoff) break;                 // ultrasonic says we're there
+       if (pastTarget && d == -1) break;      // no echo: trust vision
+       if (pastLimit) break;                  // safety limit
+
+       forward(APPROACH_POWER);
+   }
+
+   reset();
+}
+
+// Step 6 retry: short, slow push forward to get the sensors closer.
+void nudgeForward() {
+   reset();
+   forward(NUDGE_POWER);
+   delay(NUDGE_MS);
+   reset();
+   delay(200);
+}
+
+// =====================================================================
 
 // Strafes (without turning) until the robot is at Y = targetY.
 // Assumes the robot is facing +X.
