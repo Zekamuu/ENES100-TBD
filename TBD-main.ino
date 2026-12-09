@@ -165,7 +165,7 @@ const float LOG_Y = 0.5;
 const float LOG_END_X = 3.6;
 
 // Motor power for climbing the log: 90% of full PWM (255).
-const int LOG_POWER = (int)(0.9 * 255);   // = 229
+const int LOG_POWER = 255;
 
 // Safety limit: stop climbing after this long even if X never reaches
 // LOG_END_X (e.g. robot is stuck or the vision marker can't be seen).
